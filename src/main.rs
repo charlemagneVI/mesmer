@@ -56,6 +56,7 @@ mod windows_app {
     const WM_DRAWITEM: u32 = 0x002B;
     const WM_CTLCOLOREDIT: u32 = 0x0133;
     const WM_SETFONT: u32 = 0x0030;
+    const WM_DPICHANGED: u32 = 0x02E0;
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
     const SW_HIDE: i32 = 0;
@@ -91,6 +92,7 @@ mod windows_app {
     const APPLY_BUTTON_ID: usize = 1003;
     const BS_OWNERDRAW: u32 = 0x000B;
     const ODS_SELECTED: u32 = 0x0001;
+    const MM_ANISOTROPIC: i32 = 8;
 
     const WS_CAPTION: isize = 0x00C0_0000;
     const WS_THICKFRAME: isize = 0x0004_0000;
@@ -263,6 +265,7 @@ mod windows_app {
             cy: i32,
             flags: u32,
         ) -> Bool;
+        fn GetDpiForWindow(hwnd: Hwnd) -> u32;
         fn ShowWindow(hwnd: Hwnd, command: i32) -> Bool;
         fn GetWindowPlacement(hwnd: Hwnd, placement: *mut WindowPlacement) -> Bool;
         fn SetWindowPlacement(hwnd: Hwnd, placement: *const WindowPlacement) -> Bool;
@@ -343,6 +346,9 @@ mod windows_app {
         ) -> Hgdiobj;
         fn SelectObject(hdc: Hdc, object: Hgdiobj) -> Hgdiobj;
         fn TextOutW(hdc: Hdc, x: i32, y: i32, text: *const u16, length: i32) -> Bool;
+        fn SetMapMode(hdc: Hdc, mode: i32) -> i32;
+        fn SetWindowExtEx(hdc: Hdc, x: i32, y: i32, old_size: *mut Point) -> Bool;
+        fn SetViewportExtEx(hdc: Hdc, x: i32, y: i32, old_size: *mut Point) -> Bool;
     }
 
     #[link(name = "shell32")]
@@ -806,6 +812,7 @@ mod windows_app {
             }
         }
         unsafe {
+            let dpi = GetDpiForWindow(hwnd).max(96);
             if show {
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
@@ -815,11 +822,66 @@ mod windows_app {
                 null_mut(),
                 0,
                 0,
-                900,
-                if show { 500 } else { 420 },
+                scaled(900, dpi),
+                scaled(if show { 500 } else { 420 }, dpi),
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
             InvalidateRect(hwnd, null_mut(), 1);
+        }
+    }
+
+    fn scaled(value: i32, dpi: u32) -> i32 {
+        ((value as i64 * dpi as i64 + 48) / 96) as i32
+    }
+
+    unsafe fn layout_controls(hwnd: Hwnd, dpi: u32) {
+        for (id, x, y, width, height) in [
+            (WIDTH_EDIT_ID, 142, 365, 110, 28),
+            (HEIGHT_EDIT_ID, 278, 365, 110, 28),
+            (APPLY_BUTTON_ID, 410, 364, 90, 30),
+        ] {
+            let control = GetDlgItem(hwnd, id as i32);
+            if !control.is_null() {
+                SetWindowPos(
+                    control,
+                    null_mut(),
+                    scaled(x, dpi),
+                    scaled(y, dpi),
+                    scaled(width, dpi),
+                    scaled(height, dpi),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+
+        let face = wide("Consolas");
+        let new_font = CreateFontW(
+            -scaled(17, dpi),
+            0,
+            0,
+            0,
+            500,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            face.as_ptr(),
+        );
+        if !new_font.is_null() {
+            for id in [WIDTH_EDIT_ID, HEIGHT_EDIT_ID, APPLY_BUTTON_ID] {
+                let control = GetDlgItem(hwnd, id as i32);
+                if !control.is_null() {
+                    SendMessageW(control, WM_SETFONT, new_font as usize, 1);
+                }
+            }
+            let old_font = CONTROL_FONT.swap(new_font as isize, Ordering::SeqCst) as Hgdiobj;
+            if !old_font.is_null() {
+                DeleteObject(old_font);
+            }
         }
     }
 
@@ -831,6 +893,10 @@ mod windows_app {
         let background = CreateSolidBrush(rgb(17, 18, 28));
         FillRect(hdc, &client, background);
         DeleteObject(background as Hgdiobj);
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        SetMapMode(hdc, MM_ANISOTROPIC);
+        SetWindowExtEx(hdc, 96, 96, null_mut());
+        SetViewportExtEx(hdc, dpi as i32, dpi as i32, null_mut());
         SetBkMode(hdc, TRANSPARENT);
 
         let face = wide("Consolas");
@@ -991,10 +1057,11 @@ mod windows_app {
         }
         SetTextColor(item.hdc, rgb(240, 242, 255));
         let label: Vec<u16> = "APPLY".encode_utf16().collect();
+        let dpi = GetDpiForWindow(item.item_hwnd).max(96);
         TextOutW(
             item.hdc,
-            item.rect.left + 22,
-            item.rect.top + 6,
+            item.rect.left + scaled(22, dpi),
+            item.rect.top + scaled(6, dpi),
             label.as_ptr(),
             label.len() as i32,
         );
@@ -1048,6 +1115,22 @@ mod windows_app {
             EXIT_REQUESTED.store(true, Ordering::SeqCst);
             return 0;
         }
+        if message == WM_DPICHANGED {
+            let suggested = &*(l_param as *const Rect);
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let dpi = ((w_param >> 16) as u32).max(96);
+            layout_controls(hwnd, dpi);
+            InvalidateRect(hwnd, null_mut(), 1);
+            return 0;
+        }
         if message == WM_COMMAND && (w_param & 0xFFFF) == APPLY_BUTTON_ID {
             apply_resolution_controls(hwnd);
             return 0;
@@ -1069,7 +1152,6 @@ mod windows_app {
         hwnd: Hwnd,
         data: NotifyIconData,
         control_brush: Hbrush,
-        control_font: Hgdiobj,
     }
 
     impl TrayIcon {
@@ -1187,6 +1269,17 @@ mod windows_app {
                 for control in [width_edit, height_edit, apply_button] {
                     SendMessageW(control, WM_SETFONT, control_font as usize, 1);
                 }
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                layout_controls(hwnd, dpi);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    scaled(900, dpi),
+                    scaled(420, dpi),
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
             UI_HWND.store(hwnd as isize, Ordering::SeqCst);
             let mut data: NotifyIconData = unsafe { zeroed() };
@@ -1206,10 +1299,12 @@ mod windows_app {
                 unsafe {
                     DestroyWindow(hwnd);
                     DeleteObject(control_brush as Hgdiobj);
-                    DeleteObject(control_font);
+                    let font = CONTROL_FONT.swap(0, Ordering::SeqCst) as Hgdiobj;
+                    if !font.is_null() {
+                        DeleteObject(font);
+                    }
                 }
                 CONTROL_BRUSH.store(0, Ordering::SeqCst);
-                CONTROL_FONT.store(0, Ordering::SeqCst);
                 return Err(last_error("Adding the tray icon"));
             }
             let console = unsafe { GetConsoleWindow() };
@@ -1220,7 +1315,6 @@ mod windows_app {
                 hwnd,
                 data,
                 control_brush,
-                control_font,
             })
         }
     }
@@ -1231,11 +1325,13 @@ mod windows_app {
                 Shell_NotifyIconW(NIM_DELETE, &mut self.data);
                 DestroyWindow(self.hwnd);
                 DeleteObject(self.control_brush as Hgdiobj);
-                DeleteObject(self.control_font);
+                let font = CONTROL_FONT.swap(0, Ordering::SeqCst) as Hgdiobj;
+                if !font.is_null() {
+                    DeleteObject(font);
+                }
             }
             UI_HWND.store(0, Ordering::SeqCst);
             CONTROL_BRUSH.store(0, Ordering::SeqCst);
-            CONTROL_FONT.store(0, Ordering::SeqCst);
         }
     }
 
@@ -1448,7 +1544,7 @@ mod windows_app {
     }
 
     fn usage() {
-        println!("Mesmer 0.5.2\n");
+        println!("Mesmer 0.5.4\n");
         println!("Usage:");
         println!("  mesmer");
         println!("  mesmer pick [--width 3200] [--height 1800]");
