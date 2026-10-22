@@ -14,7 +14,7 @@ mod windows_app {
     use std::mem::{size_of, zeroed};
     use std::path::PathBuf;
     use std::ptr::null_mut;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicUsize, Ordering};
     use std::sync::{mpsc, Mutex, OnceLock};
     use std::thread;
     use std::time::Duration;
@@ -43,16 +43,23 @@ mod windows_app {
     const MOD_CONTROL: u32 = 0x0002;
     const MOD_NOREPEAT: u32 = 0x4000;
     const VK_F10: u32 = 0x79;
+    const VK_F9: u32 = 0x78;
     const PICK_HOTKEY_ID: i32 = 0x4746;
+    const OPTIONS_HOTKEY_ID: i32 = 0x4747;
     const WM_APP_TRAY: u32 = 0x8001;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_RBUTTONUP: u32 = 0x0205;
     const WM_SETICON: u32 = 0x0080;
     const WM_PAINT: u32 = 0x000F;
     const WM_CLOSE: u32 = 0x0010;
+    const WM_COMMAND: u32 = 0x0111;
+    const WM_DRAWITEM: u32 = 0x002B;
+    const WM_CTLCOLOREDIT: u32 = 0x0133;
+    const WM_SETFONT: u32 = 0x0030;
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
     const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
     const MF_STRING: u32 = 0;
     const TPM_RIGHTBUTTON: u32 = 0x0002;
     const TPM_RETURNCMD: u32 = 0x0100;
@@ -75,6 +82,15 @@ mod windows_app {
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
+    const WS_CHILD_U32: u32 = 0x4000_0000;
+    const ES_CENTER: u32 = 0x0001;
+    const ES_NUMBER: u32 = 0x2000;
+    const ES_AUTOHSCROLL: u32 = 0x0080;
+    const WIDTH_EDIT_ID: usize = 1001;
+    const HEIGHT_EDIT_ID: usize = 1002;
+    const APPLY_BUTTON_ID: usize = 1003;
+    const BS_OWNERDRAW: u32 = 0x000B;
+    const ODS_SELECTED: u32 = 0x0001;
 
     const WS_CAPTION: isize = 0x00C0_0000;
     const WS_THICKFRAME: isize = 0x0004_0000;
@@ -198,10 +214,28 @@ mod windows_app {
         reserved: [u8; 32],
     }
 
+    #[repr(C)]
+    struct DrawItemStruct {
+        control_type: u32,
+        control_id: u32,
+        item_id: u32,
+        item_action: u32,
+        item_state: u32,
+        item_hwnd: Hwnd,
+        hdc: Hdc,
+        rect: Rect,
+        item_data: usize,
+    }
+
     static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
     static UI_HWND: AtomicIsize = AtomicIsize::new(0);
     static UI_MODE: AtomicUsize = AtomicUsize::new(0);
     static UI_TARGET: OnceLock<Mutex<String>> = OnceLock::new();
+    static CONFIG_WIDTH: AtomicI32 = AtomicI32::new(3200);
+    static CONFIG_HEIGHT: AtomicI32 = AtomicI32::new(1800);
+    static OPTIONS_VISIBLE: AtomicBool = AtomicBool::new(false);
+    static CONTROL_BRUSH: AtomicIsize = AtomicIsize::new(0);
+    static CONTROL_FONT: AtomicIsize = AtomicIsize::new(0);
 
     #[link(name = "user32")]
     extern "system" {
@@ -214,6 +248,7 @@ mod windows_app {
         fn GetWindow(hwnd: Hwnd, command: u32) -> Hwnd;
         fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
         fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, count: i32) -> i32;
+        fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
         fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut Dword) -> Dword;
         fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;
         fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> Bool;
@@ -279,6 +314,7 @@ mod windows_app {
         fn BeginPaint(hwnd: Hwnd, paint: *mut PaintStruct) -> Hdc;
         fn EndPaint(hwnd: Hwnd, paint: *const PaintStruct) -> Bool;
         fn FillRect(hdc: Hdc, rect: *const Rect, brush: Hbrush) -> i32;
+        fn FrameRect(hdc: Hdc, rect: *const Rect, brush: Hbrush) -> i32;
         fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
     }
 
@@ -287,6 +323,7 @@ mod windows_app {
         fn CreateSolidBrush(color: u32) -> Hbrush;
         fn DeleteObject(object: Hgdiobj) -> Bool;
         fn SetTextColor(hdc: Hdc, color: u32) -> u32;
+        fn SetBkColor(hdc: Hdc, color: u32) -> u32;
         fn SetBkMode(hdc: Hdc, mode: i32) -> i32;
         fn CreateFontW(
             height: i32,
@@ -421,6 +458,34 @@ mod windows_app {
 
     fn state_path(pid: u32) -> PathBuf {
         std::env::temp_dir().join(format!("mesmer-{pid}.state"))
+    }
+
+    fn settings_path() -> PathBuf {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Mesmer")
+            .join("settings.txt")
+    }
+
+    fn load_resolution() -> Option<(i32, i32)> {
+        let text = fs::read_to_string(settings_path()).ok()?;
+        let mut parts = text.split_whitespace();
+        let width = parts.next()?.parse::<i32>().ok()?;
+        let height = parts.next()?.parse::<i32>().ok()?;
+        if (320..=16384).contains(&width) && (320..=16384).contains(&height) {
+            Some((width, height))
+        } else {
+            None
+        }
+    }
+
+    fn save_resolution(width: i32, height: i32) -> io::Result<()> {
+        let path = settings_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, format!("{width} {height}\n"))
     }
 
     fn save_state(state: &SavedState) -> io::Result<()> {
@@ -699,6 +764,65 @@ mod windows_app {
         TextOutW(hdc, x, y, wide_text.as_ptr(), wide_text.len() as i32);
     }
 
+    fn read_resolution_control(parent: Hwnd, id: usize) -> Option<i32> {
+        let control = unsafe { GetDlgItem(parent, id as i32) };
+        if control.is_null() {
+            return None;
+        }
+        let mut text = [0_u16; 16];
+        let length = unsafe { GetWindowTextW(control, text.as_mut_ptr(), text.len() as i32) };
+        if length <= 0 {
+            return None;
+        }
+        String::from_utf16_lossy(&text[..length as usize])
+            .parse::<i32>()
+            .ok()
+            .filter(|value| (320..=16384).contains(value))
+    }
+
+    fn apply_resolution_controls(hwnd: Hwnd) {
+        let Some(width) = read_resolution_control(hwnd, WIDTH_EDIT_ID) else {
+            return;
+        };
+        let Some(height) = read_resolution_control(hwnd, HEIGHT_EDIT_ID) else {
+            return;
+        };
+        CONFIG_WIDTH.store(width, Ordering::SeqCst);
+        CONFIG_HEIGHT.store(height, Ordering::SeqCst);
+        let _ = save_resolution(width, height);
+        unsafe { InvalidateRect(hwnd, null_mut(), 1) };
+    }
+
+    fn toggle_options_panel() {
+        let hwnd = UI_HWND.load(Ordering::SeqCst) as Hwnd;
+        if hwnd.is_null() {
+            return;
+        }
+        let show = !OPTIONS_VISIBLE.fetch_xor(true, Ordering::SeqCst);
+        for id in [WIDTH_EDIT_ID, HEIGHT_EDIT_ID, APPLY_BUTTON_ID] {
+            let control = unsafe { GetDlgItem(hwnd, id as i32) };
+            if !control.is_null() {
+                unsafe { ShowWindow(control, if show { SW_SHOW } else { SW_HIDE }) };
+            }
+        }
+        unsafe {
+            if show {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                900,
+                if show { 500 } else { 420 },
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            InvalidateRect(hwnd, null_mut(), 1);
+        }
+    }
+
     unsafe fn paint_status_window(hwnd: Hwnd) {
         let mut paint: PaintStruct = zeroed();
         let hdc = BeginPaint(hwnd, &mut paint);
@@ -790,10 +914,90 @@ mod windows_app {
             draw_text(hdc, body_font, rgb(150, 155, 180), 41, 285, &details);
         }
 
+        let configured_width = CONFIG_WIDTH.load(Ordering::SeqCst);
+        let configured_height = CONFIG_HEIGHT.load(Ordering::SeqCst);
+        if OPTIONS_VISIBLE.load(Ordering::SeqCst) {
+            let accent = CreateSolidBrush(rgb(54, 220, 255));
+            let width_frame = Rect {
+                left: 139,
+                top: 362,
+                right: 255,
+                bottom: 396,
+            };
+            let height_frame = Rect {
+                left: 275,
+                top: 362,
+                right: 391,
+                bottom: 396,
+            };
+            FillRect(hdc, &width_frame, accent);
+            FillRect(hdc, &height_frame, accent);
+            DeleteObject(accent as Hgdiobj);
+            draw_text(
+                hdc,
+                body_font,
+                rgb(180, 185, 210),
+                41,
+                333,
+                &format!(
+                    "Resolution      ×          Current: {configured_width} × {configured_height}"
+                ),
+            );
+        } else {
+            draw_text(
+                hdc,
+                body_font,
+                rgb(180, 185, 210),
+                41,
+                317,
+                &format!("Selected resolution: {configured_width} × {configured_height}"),
+            );
+            draw_text(
+                hdc,
+                body_font,
+                rgb(105, 110, 138),
+                41,
+                344,
+                "Ctrl + Alt + F9 opens resolution options",
+            );
+        }
+
         DeleteObject(banner_font);
         DeleteObject(heading_font);
         DeleteObject(body_font);
         EndPaint(hwnd, &paint);
+    }
+
+    unsafe fn draw_apply_button(item: *const DrawItemStruct) {
+        if item.is_null() {
+            return;
+        }
+        let item = &*item;
+        let pressed = item.item_state & ODS_SELECTED != 0;
+        let fill = CreateSolidBrush(if pressed {
+            rgb(72, 42, 135)
+        } else {
+            rgb(112, 54, 205)
+        });
+        let border = CreateSolidBrush(rgb(54, 220, 255));
+        FillRect(item.hdc, &item.rect, fill);
+        FrameRect(item.hdc, &item.rect, border);
+        DeleteObject(fill as Hgdiobj);
+        DeleteObject(border as Hgdiobj);
+        SetBkMode(item.hdc, TRANSPARENT);
+        let font = CONTROL_FONT.load(Ordering::SeqCst) as Hgdiobj;
+        if !font.is_null() {
+            SelectObject(item.hdc, font);
+        }
+        SetTextColor(item.hdc, rgb(240, 242, 255));
+        let label: Vec<u16> = "APPLY".encode_utf16().collect();
+        TextOutW(
+            item.hdc,
+            item.rect.left + 22,
+            item.rect.top + 6,
+            label.as_ptr(),
+            label.len() as i32,
+        );
     }
 
     unsafe extern "system" fn tray_window_proc(
@@ -844,12 +1048,28 @@ mod windows_app {
             EXIT_REQUESTED.store(true, Ordering::SeqCst);
             return 0;
         }
+        if message == WM_COMMAND && (w_param & 0xFFFF) == APPLY_BUTTON_ID {
+            apply_resolution_controls(hwnd);
+            return 0;
+        }
+        if message == WM_CTLCOLOREDIT {
+            let hdc = w_param as Hdc;
+            SetTextColor(hdc, rgb(230, 232, 245));
+            SetBkColor(hdc, rgb(27, 24, 48));
+            return CONTROL_BRUSH.load(Ordering::SeqCst);
+        }
+        if message == WM_DRAWITEM && w_param == APPLY_BUTTON_ID {
+            draw_apply_button(l_param as *const DrawItemStruct);
+            return 1;
+        }
         DefWindowProcW(hwnd, message, w_param, l_param)
     }
 
     struct TrayIcon {
         hwnd: Hwnd,
         data: NotifyIconData,
+        control_brush: Hbrush,
+        control_font: Hgdiobj,
     }
 
     impl TrayIcon {
@@ -883,7 +1103,7 @@ mod windows_app {
                     240,
                     180,
                     900,
-                    430,
+                    420,
                     null_mut(),
                     null_mut(),
                     instance,
@@ -894,6 +1114,80 @@ mod windows_app {
                 return Err(last_error("Creating the tray window"));
             }
             style_title_bar(hwnd);
+            let control_brush = unsafe { CreateSolidBrush(rgb(27, 24, 48)) };
+            let control_font = unsafe {
+                CreateFontW(
+                    -17,
+                    0,
+                    0,
+                    0,
+                    500,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    5,
+                    0,
+                    wide("Consolas").as_ptr(),
+                )
+            };
+            CONTROL_BRUSH.store(control_brush as isize, Ordering::SeqCst);
+            CONTROL_FONT.store(control_font as isize, Ordering::SeqCst);
+            let edit_class = wide("EDIT");
+            let button_class = wide("BUTTON");
+            let width_text = wide(&CONFIG_WIDTH.load(Ordering::SeqCst).to_string());
+            let height_text = wide(&CONFIG_HEIGHT.load(Ordering::SeqCst).to_string());
+            let apply_text = wide("Apply");
+            let control_style = WS_CHILD_U32 | ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL;
+            unsafe {
+                let width_edit = CreateWindowExW(
+                    0,
+                    edit_class.as_ptr(),
+                    width_text.as_ptr(),
+                    control_style,
+                    142,
+                    365,
+                    110,
+                    28,
+                    hwnd,
+                    WIDTH_EDIT_ID as Hmenu,
+                    instance,
+                    null_mut(),
+                );
+                let height_edit = CreateWindowExW(
+                    0,
+                    edit_class.as_ptr(),
+                    height_text.as_ptr(),
+                    control_style,
+                    278,
+                    365,
+                    110,
+                    28,
+                    hwnd,
+                    HEIGHT_EDIT_ID as Hmenu,
+                    instance,
+                    null_mut(),
+                );
+                let apply_button = CreateWindowExW(
+                    0,
+                    button_class.as_ptr(),
+                    apply_text.as_ptr(),
+                    WS_CHILD_U32 | BS_OWNERDRAW,
+                    410,
+                    364,
+                    90,
+                    30,
+                    hwnd,
+                    APPLY_BUTTON_ID as Hmenu,
+                    instance,
+                    null_mut(),
+                );
+                for control in [width_edit, height_edit, apply_button] {
+                    SendMessageW(control, WM_SETFONT, control_font as usize, 1);
+                }
+            }
             UI_HWND.store(hwnd as isize, Ordering::SeqCst);
             let mut data: NotifyIconData = unsafe { zeroed() };
             data.size = size_of::<NotifyIconData>() as u32;
@@ -909,14 +1203,25 @@ mod windows_app {
             let count = tip.len().min(data.tip.len());
             data.tip[..count].copy_from_slice(&tip[..count]);
             if unsafe { Shell_NotifyIconW(NIM_ADD, &mut data) } == 0 {
-                unsafe { DestroyWindow(hwnd) };
+                unsafe {
+                    DestroyWindow(hwnd);
+                    DeleteObject(control_brush as Hgdiobj);
+                    DeleteObject(control_font);
+                }
+                CONTROL_BRUSH.store(0, Ordering::SeqCst);
+                CONTROL_FONT.store(0, Ordering::SeqCst);
                 return Err(last_error("Adding the tray icon"));
             }
             let console = unsafe { GetConsoleWindow() };
             if !console.is_null() {
                 unsafe { ShowWindow(console, SW_HIDE) };
             }
-            Ok(Self { hwnd, data })
+            Ok(Self {
+                hwnd,
+                data,
+                control_brush,
+                control_font,
+            })
         }
     }
 
@@ -925,8 +1230,12 @@ mod windows_app {
             unsafe {
                 Shell_NotifyIconW(NIM_DELETE, &mut self.data);
                 DestroyWindow(self.hwnd);
+                DeleteObject(self.control_brush as Hgdiobj);
+                DeleteObject(self.control_font);
             }
             UI_HWND.store(0, Ordering::SeqCst);
+            CONTROL_BRUSH.store(0, Ordering::SeqCst);
+            CONTROL_FONT.store(0, Ordering::SeqCst);
         }
     }
 
@@ -948,6 +1257,21 @@ mod windows_app {
                     unsafe { GetLastError() }
                 ));
             }
+            let options_ok = unsafe {
+                RegisterHotKey(
+                    null_mut(),
+                    OPTIONS_HOTKEY_ID,
+                    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                    VK_F9,
+                )
+            };
+            if options_ok == 0 {
+                unsafe { UnregisterHotKey(null_mut(), PICK_HOTKEY_ID) };
+                return Err(format!(
+                    "Could not register Ctrl+Alt+F9 (Windows error {}). Another app may already use it.",
+                    unsafe { GetLastError() }
+                ));
+            }
             Ok(Self)
         }
 
@@ -955,8 +1279,12 @@ mod windows_app {
             let mut message: Message = unsafe { zeroed() };
             let mut pressed = false;
             while unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) } != 0 {
-                if message.message == WM_HOTKEY && message.w_param == PICK_HOTKEY_ID as usize {
-                    pressed = true;
+                if message.message == WM_HOTKEY {
+                    if message.w_param == PICK_HOTKEY_ID as usize {
+                        pressed = true;
+                    } else if message.w_param == OPTIONS_HOTKEY_ID as usize {
+                        toggle_options_panel();
+                    }
                 } else {
                     unsafe {
                         TranslateMessage(&message);
@@ -972,6 +1300,7 @@ mod windows_app {
         fn drop(&mut self) {
             unsafe {
                 UnregisterHotKey(null_mut(), PICK_HOTKEY_ID);
+                UnregisterHotKey(null_mut(), OPTIONS_HOTKEY_ID);
             }
         }
     }
@@ -1007,11 +1336,12 @@ mod windows_app {
     }
 
     fn pick_and_run(width: i32, height: i32) -> Result<(), String> {
+        CONFIG_WIDTH.store(width, Ordering::SeqCst);
+        CONFIG_HEIGHT.store(height, Ordering::SeqCst);
         let tray = TrayIcon::create()?;
         let hotkey = Hotkey::register()?;
         let console = unsafe { GetConsoleWindow() };
-        let ready_details =
-            format!("Target: {width} × {height}  •  Minimize to send Mesmer to the tray");
+        let ready_details = "Minimize to keep Mesmer available in the tray and taskbar";
         set_status(tray.hwnd, 0, &ready_details);
         print_banner();
         println!(
@@ -1046,15 +1376,13 @@ mod windows_app {
             let title = window_title(hwnd);
             let state = capture(hwnd, pid)?;
             save_state(&state).map_err(|e| format!("Could not save recovery state: {e}"))?;
+            let width = CONFIG_WIDTH.load(Ordering::SeqCst);
+            let height = CONFIG_HEIGHT.load(Ordering::SeqCst);
             if let Err(error) = apply_borderless(hwnd, width, height) {
                 let _ = restore(state);
                 return Err(error);
             }
-            set_status(
-                tray.hwnd,
-                1,
-                &format!("{title}  •  PID {pid}  •  {width} × {height}"),
-            );
+            set_status(tray.hwnd, 1, &format!("{title}  •  PID {pid}"));
 
             println!("  \x1b[38;5;213m◆ MESMERIZED\x1b[0m   {title}");
             println!("                 PID {pid} • {width} × {height}");
@@ -1077,12 +1405,14 @@ mod windows_app {
                 }
                 let mut client = Rect::default();
                 let current_style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+                let desired_width = CONFIG_WIDTH.load(Ordering::SeqCst);
+                let desired_height = CONFIG_HEIGHT.load(Ordering::SeqCst);
                 unsafe { GetClientRect(hwnd, &mut client) };
-                if client.width() != width
-                    || client.height() != height
+                if client.width() != desired_width
+                    || client.height() != desired_height
                     || current_style & FRAME_BITS != 0
                 {
-                    apply_borderless(hwnd, width, height)?;
+                    apply_borderless(hwnd, desired_width, desired_height)?;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
@@ -1118,7 +1448,7 @@ mod windows_app {
     }
 
     fn usage() {
-        println!("Mesmer 0.4.5\n");
+        println!("Mesmer 0.5.2\n");
         println!("Usage:");
         println!("  mesmer");
         println!("  mesmer pick [--width 3200] [--height 1800]");
@@ -1144,13 +1474,14 @@ mod windows_app {
         let args: Vec<String> = std::env::args().skip(1).collect();
         match args.first().map(String::as_str) {
             None | Some("pick") => {
+                let saved = load_resolution().unwrap_or((3200, 1800));
                 let width = match option(&args, "--width") {
                     Some(value) => parse_i32(Some(&value), "--width")?,
-                    None => 3200,
+                    None => saved.0,
                 };
                 let height = match option(&args, "--height") {
                     Some(value) => parse_i32(Some(&value), "--height")?,
-                    None => 1800,
+                    None => saved.1,
                 };
                 pick_and_run(width, height)?;
             }

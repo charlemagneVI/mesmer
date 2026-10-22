@@ -30,10 +30,20 @@ The executable will be at `target\release\mesmer.exe`.
 3. Focus the game window.
 4. Press **Ctrl+Alt+F10**.
 
-Mesmer attaches to the foreground window at 3200x1800. Press
+Mesmer attaches to the foreground window at the configured resolution. Press
 **Ctrl+Alt+F10** again to restore the original window. Mesmer stays open and
 ready, so the hotkey can be toggled repeatedly or used on a different game.
 Use **Exit Mesmer** from its tray menu when you are finished.
+
+### Resolution
+
+Press **Ctrl+Alt+F9** to expand or collapse the themed resolution editor. It is hidden
+by default to preserve Mesmer's clean status view, while the currently selected
+resolution remains visible. Enter a width and height, then select **Apply**.
+Values from 320 through 16384 are accepted. The new
+resolution is applied immediately to an attached game and is saved under the
+current user's local app-data folder for the next launch. `--width` and
+`--height` override the saved values.
 
 Minimize the status window to keep Mesmer available in both the taskbar and
 Windows notification area. Clicking its running taskbar button or
