@@ -1,0 +1,11 @@
+[package]
+name = "mesmer"
+version = "0.4.5"
+edition = "2021"
+description = "A Windows tray utility for mesmerizing game windows into exact borderless sizes"
+license = "MIT"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
