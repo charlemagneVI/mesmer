@@ -1,5 +1,8 @@
 # Mesmer
 
+For Linux, see [Mesmer for GNOME Shell 51](gnome-extension/README.md), including optional Gamescope launchers.
+
+## Windows
 Mesmer is a small, dependency-free Windows utility that gives an existing
 game window an exact client size and removes its title bar and resize border.
 It does not inject code into the game or hook its renderer.

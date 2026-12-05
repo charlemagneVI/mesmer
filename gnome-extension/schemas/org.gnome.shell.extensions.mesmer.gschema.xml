@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.mesmer" path="/org/gnome/shell/extensions/mesmer/">
+    <key name="toggle" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;m']</default>
+    </key>
+    <key name="black-background" type="b">
+      <default>true</default>
+    </key>
+    <key name="hide-panel" type="b">
+      <default>true</default>
+    </key>
+    <key name="width" type="i">
+      <range min="320" max="16384"/>
+      <default>3200</default>
+    </key>
+    <key name="height" type="i">
+      <range min="320" max="16384"/>
+      <default>1800</default>
+    </key>
+  </schema>
+</schemalist>

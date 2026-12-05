@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Steam via Mesmer
+Comment=Open Steam Big Picture in a 3200 × 1800 Gamescope window at 144 Hz
+Icon=steam
+Categories=Game;
+Exec=/usr/bin/gamescope --backend wayland -b -w 3200 -h 1800 -W 3200 -H 1800 -r 144 -- /usr/bin/steam -gamepadui
