@@ -24,9 +24,16 @@ export default class Mesmer extends Extension {
         Main.wm.addKeybinding('toggle', this._settings,
             Meta.KeyBindingFlags.IGNORE_AUTOREPEAT, Shell.ActionMode.NORMAL,
             () => this._toggle());
+        this._seenSessions = new Set();
+        this._autoFocusId = global.display.connect('notify::focus-window',
+            () => this._queueAutoAttach());
+        this._queueAutoAttach();
     }
 
     disable() {
+        global.display.disconnect(this._autoFocusId);
+        this._cancelAutoAttach();
+        this._seenSessions = null;
         Main.wm.removeKeybinding('toggle');
         this._restore();
         this._indicator.destroy();
@@ -34,18 +41,139 @@ export default class Mesmer extends Extension {
         this._settings = null;
     }
 
+    _cancelAutoAttach() {
+        if (this._autoTimer)
+            GLib.Source.remove(this._autoTimer);
+        this._autoTimer = 0;
+    }
+
+    _queueAutoAttach() {
+        this._cancelAutoAttach();
+        const window = global.display.get_focus_window();
+        if (!window || this._pending || this._target ||
+            window.get_window_type() !== Meta.WindowType.NORMAL)
+            return;
+
+        // Give Wayland time to publish the app ID and initial size.
+        let checks = 0;
+        this._autoTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
+            if (global.display.get_focus_window() === window &&
+                !this._pending && !this._target && !window.get_transient_for()) {
+                const app = window.get_wm_class()?.toLowerCase();
+                const ready = window.get_monitor() >= 0 && !window.minimized &&
+                    (window.allows_resize() || window.is_fullscreen() || window.is_maximized());
+                if ((!app || (app === 'gamescope' && !ready)) && ++checks < 10)
+                    return GLib.SOURCE_CONTINUE;
+                if (ready && app === 'gamescope' && this._isNewLauncherSession(window.get_pid())) {
+                    this._autoTimer = 0;
+                    this._cancelHandoff();
+                    this._activate(window);
+                    return GLib.SOURCE_REMOVE;
+                }
+            }
+            this._autoTimer = 0;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _isNewLauncherSession(pid) {
+        if (!(pid > 0) || this._seenSessions.has(pid))
+            return false;
+        try {
+            // Check explicit launcher arguments, not inherited environment variables.
+            const [, bytes] = GLib.file_get_contents(`/proc/${pid}/cmdline`);
+            const args = new TextDecoder().decode(bytes).split('\0');
+            const sep = args.indexOf('--');
+            return sep > 0 && args[sep + 1] === '/usr/bin/env' &&
+                ['MESMER_AUTO_ATTACH=steam', 'MESMER_AUTO_ATTACH=epic'].includes(args[sep + 2]);
+        } catch {
+            return false; // Process exited or procfs is restricted.
+        }
+    }
+
     _toggle() {
-        if (this._pending || this._target) {
+        this._cancelAutoAttach();
+        if (this._pending || this._target || this._heldBackground) {
             this._restore();
             return;
         }
 
+        this._cancelHandoff();
         const window = global.display.get_focus_window();
         if (!window || window.get_window_type() !== Meta.WindowType.NORMAL) {
             Main.notify('Mesmer', 'Focus the main game window and try again.');
             return;
         }
 
+        this._activate(window);
+    }
+
+    _cancelHandoff() {
+        this._finishBackgroundHold();
+        if (this._handoff)
+            GLib.Source.remove(this._handoff);
+        this._handoff = 0;
+    }
+
+    _processStamp(pid) {
+        // A start time identifies the process even if Linux recycles its PID.
+        // null means exited, undefined means we cannot verify its state.
+        try {
+            const [, bytes] = GLib.file_get_contents(`/proc/${pid}/stat`);
+            const stat = new TextDecoder().decode(bytes);
+            // Field 2 (comm) can contain spaces and closing parentheses.
+            const end = stat.lastIndexOf(')');
+            if (end < 0)
+                return undefined;
+            const fields = stat.slice(end + 1).trim().split(/\s+/);
+            if (['Z', 'X', 'x'].includes(fields[0]))
+                return null;
+            return fields[19]; // Field 22, starttime.
+        } catch (error) {
+            return error.matches?.(GLib.file_error_quark(), GLib.FileError.NOENT)
+                ? null : undefined;
+        }
+    }
+
+    _followReplacement(pid, stamp) {
+        // Only follow a focused Gamescope toplevel from the same session.
+        if (!(pid > 0))
+            return;
+        const exited = () => {
+            const current = this._processStamp(pid);
+            if (current !== null && !(stamp && current && stamp !== current))
+                return false;
+            this._finishBackgroundHold();
+            this._seenSessions.delete(pid);
+            return true;
+        };
+        if (exited())
+            return;
+        const deadline = GLib.get_monotonic_time() + 30_000_000;
+        this._handoff = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
+            if (exited() || GLib.get_monotonic_time() >= deadline) {
+                this._handoff = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            const next = global.display.get_focus_window();
+            if (!next || next.get_pid() !== pid ||
+                next.get_wm_class()?.toLowerCase() !== 'gamescope' ||
+                next.get_window_type() !== Meta.WindowType.NORMAL ||
+                next.get_transient_for() || next.get_monitor() < 0 ||
+                !(next.allows_resize() || next.is_fullscreen() || next.is_maximized()))
+                return GLib.SOURCE_CONTINUE;
+
+            this._handoff = 0;
+            console.debug('Mesmer: following replacement Gamescope window');
+            this._activate(next);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _activate(window) {
+        // Manual activation also consumes the automatic trigger for this session.
+        if (window.get_wm_class()?.toLowerCase() === 'gamescope')
+            this._seenSessions.add(window.get_pid());
         const state = {fullscreen: window.is_fullscreen(), maximized: window.is_maximized()};
         if (window.get_wm_class()?.toLowerCase() === 'gamescope' &&
             (state.fullscreen || state.maximized)) {
@@ -127,8 +255,15 @@ export default class Mesmer extends Extension {
         }
 
         const target = {window, original, fullscreen, timer: 0, attempts: []};
+        this._finishBackgroundHold(target);
         this._target = target;
-        target.closedId = window.connect('unmanaged', () => this._release());
+        target.gamescope = window.get_wm_class()?.toLowerCase() === 'gamescope';
+        const pid = target.gamescope ? window.get_pid() : 0;
+        const stamp = pid > 0 ? this._processStamp(pid) : undefined;
+        target.closedId = window.connect('unmanaged', () => {
+            this._release(pid > 0);
+            this._followReplacement(pid, stamp);
+        });
 
         if (fullscreen) {
             window.make_fullscreen();
@@ -148,14 +283,24 @@ export default class Mesmer extends Extension {
         target.monitorsId = Main.layoutManager.connect('monitors-changed',
             () => this._updateBackground(true));
         target.positionId = window.connect('position-changed', () => this._updateBackground());
-        const updatePanel = () => this._updatePanel();
-        target.panelSignals = [
+        const updatePanel = () => {
+            this._updatePanel();
+            if (target.gamescope && !fullscreen && global.display.get_focus_window() === window)
+                this._queueCheck(target, frameWidth, frameHeight);
+        };
+        target.signals = [
             [global.display, 'notify::focus-window'],
             [window, 'notify::minimized'],
             [Main.overview, 'showing'],
             [Main.overview, 'hidden'],
             [this._settings, 'changed::hide-panel'],
         ].map(([object, signal]) => [object, object.connect(signal, updatePanel)]);
+        if (target.gamescope && !fullscreen) {
+            const check = () => this._queueCheck(target, frameWidth, frameHeight);
+            for (const signal of ['notify::fullscreen', 'notify::maximized-horizontally',
+                'notify::maximized-vertically', 'notify::title'])
+                target.signals.push([window, window.connect(signal, check)]);
+        }
         this._updateBackground();
     }
 
@@ -241,8 +386,9 @@ export default class Mesmer extends Extension {
 
             const {window} = target;
             const frame = window.get_frame_rect();
-            if (window.is_fullscreen() || window.is_maximized() ||
-                (Math.abs(frame.width - width) <= 1 &&
+            const expanded = window.is_fullscreen() || window.is_maximized();
+            if ((expanded && !target.gamescope) ||
+                (!expanded && Math.abs(frame.width - width) <= 1 &&
                  Math.abs(frame.height - height) <= 1))
                 return GLib.SOURCE_REMOVE;
 
@@ -251,21 +397,62 @@ export default class Mesmer extends Extension {
             target.attempts = target.attempts.filter(t => now - t < 3000000);
             if (target.attempts.length < 4) {
                 target.attempts.push(now);
-                target.apply();
+                if (window.is_fullscreen())
+                    window.unmake_fullscreen();
+                else if (window.is_maximized())
+                    window.unmaximize();
+                else
+                    target.apply();
                 this._queueCheck(target, width, height);
             }
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _release() {
+    _holdBackground({backdrop, backgroundManager, backgroundMonitor}) {
+        // Retain only wallpaper resources, never the unmanaged window.
+        const held = {backdrop, backgroundManager, backgroundMonitor};
+        this._heldBackground = held;
+        const clear = () => this._finishBackgroundHold();
+        held.settingId = this._settings.connect('changed::black-background', clear);
+        held.monitorsId = Main.layoutManager.connect('monitors-changed', clear);
+        held.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5000, () => {
+            held.timer = 0;
+            clear();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _finishBackgroundHold(target = null) {
+        const held = this._heldBackground;
+        if (!held)
+            return;
+        this._heldBackground = null;
+        if (held.timer)
+            GLib.Source.remove(held.timer);
+        this._settings.disconnect(held.settingId);
+        Main.layoutManager.disconnect(held.monitorsId);
+
+        if (target && target.window.get_monitor() === held.backgroundMonitor) {
+            target.backdrop = held.backdrop;
+            target.backgroundManager = held.backgroundManager;
+            target.backgroundMonitor = held.backgroundMonitor;
+        } else {
+            this._clearBackground(held);
+        }
+    }
+
+    _release(holdBackground = false) {
         const {window, closedId, sizeId, timer, backgroundId, monitorsId,
             positionId} = this._target;
         this._settings.disconnect(backgroundId);
         Main.layoutManager.disconnect(monitorsId);
         window.disconnect(positionId);
-        this._clearBackground(this._target);
-        for (const [object, id] of this._target.panelSignals)
+        if (holdBackground && this._target.backdrop)
+            this._holdBackground(this._target);
+        else
+            this._clearBackground(this._target);
+        for (const [object, id] of this._target.signals)
             object.disconnect(id);
         this._target = null;
         this._updatePanel();
@@ -278,6 +465,7 @@ export default class Mesmer extends Extension {
     }
 
     _restore() {
+        this._cancelHandoff();
         if (this._pending) {
             const {window, state} = this._pending;
             this._clearPending();

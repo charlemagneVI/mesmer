@@ -50,14 +50,32 @@ virtual display while Mesmer controls the outer window.
 1. Install Gamescope and choose a [launcher template](launchers/). Check the
    executable paths. For Epic, replace the quoted AppImage path with your
    installed Linux launcher path. The Epic template includes an optional
-   VKD3D workaround. Remove `env VKD3D_DISABLE_EXTENSIONS=VK_NV_raw_access_chains`
+   VKD3D workaround. Remove `VKD3D_DISABLE_EXTENSIONS=VK_NV_raw_access_chains`
    if your regular launcher does not use it.
-2. Match the fixed `-w` and `-h` game dimensions and `-W` and `-H` output
-   dimensions to your Mesmer target. Adjust `-r` for your monitor. The
-   defaults are 3200 × 1800 at 144 Hz. Preferences do not update these files.
+2. The templates offer a 2560 × 1440 virtual display (`-w`, `-h`) inside a
+   3200 × 1800 output window (`-W`, `-H`) at 144 Hz (`-r`). Match the output
+   to your Mesmer target and adjust the refresh rate for your monitor. Both
+   sizes are 16:9. Mesmer preferences do not update the launcher files.
 3. Copy the edited desktop file to `~/.local/share/applications/`. Fully exit
    the launcher, then open its **via Mesmer** entry from the app menu.
    Remove per-game Gamescope wrappers to avoid nesting twice.
 4. Select fullscreen or borderless fullscreen in the game. Focus the outer
-   window and press **Super+Alt+M**. Games that launch outside Gamescope
+   window. Both launchers attach automatically on first focus when no other
+   window is locked. Games launched outside Gamescope
    will not inherit its virtual display.
+
+While a smaller window is locked, Mesmer reverses Gamescope fullscreen and
+maximize requests. Toggle the lock off before changing those states manually.
+If the outer window closes, Mesmer waits up to 30 seconds for a focused
+replacement from the same Gamescope process. It does not follow new sessions.
+The wallpaper blur stays visible for up to five seconds during this wait.
+Mesmer checks for Gamescope exit immediately and every half second during
+the wait. Confirmed exit clears the blur and ends the wait early.
+A replacement on the same monitor reuses the existing backdrop. Press
+**Super+Alt+M** during this grace period to cancel the wait and clear the blur.
+
+The templates opt in with `MESMER_AUTO_ATTACH=steam` or
+`MESMER_AUTO_ATTACH=epic` immediately after `-- /usr/bin/env`.
+Remove just the assignment for manual activation. **Super+Alt+M** still
+toggles the lock. Switching focus will not undo a manual unlock.
+Update older installed templates to enable automatic activation.

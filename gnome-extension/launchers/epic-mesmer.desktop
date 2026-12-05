@@ -3,4 +3,4 @@ Type=Application
 Name=Epic Games via Mesmer
 Icon=EpicGamesLauncher
 Categories=Game;
-Exec=/usr/bin/gamescope --backend wayland -b -w 3200 -h 1800 -W 3200 -H 1800 -r 144 -- env VKD3D_DISABLE_EXTENSIONS=VK_NV_raw_access_chains "/absolute/path/to/EpicGamesLauncher.AppImage"
+Exec=/usr/bin/gamescope --backend wayland -b -w 2560 -h 1440 -W 3200 -H 1800 -r 144 -- /usr/bin/env MESMER_AUTO_ATTACH=epic VKD3D_DISABLE_EXTENSIONS=VK_NV_raw_access_chains "/absolute/path/to/EpicGamesLauncher.AppImage"
