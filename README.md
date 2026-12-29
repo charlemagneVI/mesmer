@@ -10,12 +10,13 @@ or hook its renderer.
 
 Learn more on the [Mesmer page at norfare.com](https://www.norfare.com/portfolio/mesmer/).
 
-There are two separate implementations:
+There are three separate implementations:
 
 | Platform | What it is | Shortcut | Guide |
 | --- | --- | --- | --- |
 | Windows | Tray app written in Rust, with no crate dependencies | Ctrl+Alt+F10 | [windows/](windows/README.md) |
-| Linux | GNOME Shell 51 extension, with optional Gamescope launchers | Super+Alt+M | [gnome-extension/](gnome-extension/README.md) |
+| Linux, GNOME 50 and 51 | GNOME Shell extension, with optional Gamescope launchers | Super+Alt+M | [gnome-extension/](gnome-extension/README.md) |
+| Linux, KDE Plasma 6 (experimental) | KWin script | Meta+Alt+M | [kwin-script/](kwin-script/README.md) |
 
 Each guide covers installation, usage and limitations.
 

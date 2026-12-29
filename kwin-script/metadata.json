@@ -1,0 +1,22 @@
+{
+  "KPackageStructure": "KWin/Script",
+  "KPlugin": {
+    "Id": "mesmer",
+    "Name": "Mesmer",
+    "Description": "Lock the focused game window to an exact size and restore it with Meta+Alt+M",
+    "Icon": "preferences-system-windows",
+    "Authors": [
+      {
+        "Name": "Norfare LLC"
+      }
+    ],
+    "Version": "0.1.0",
+    "License": "MIT",
+    "Website": "https://github.com/charlemagneVI/mesmer",
+    "BugReportUrl": "https://github.com/charlemagneVI/mesmer/issues"
+  },
+  "X-Plasma-API": "javascript",
+  "X-Plasma-API-Minimum-Version": "6.0",
+  "X-Plasma-MainScript": "code/main.js",
+  "X-KDE-ConfigModule": "kwin/effects/configs/kcm_kwin4_genericscripted"
+}
