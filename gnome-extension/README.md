@@ -1,8 +1,8 @@
 # Mesmer for GNOME
 
-Mesmer is a GNOME Shell 51 extension for Bazzite Desktop Mode. It targets
-3200 × 1800 by default. Open a game in Windowed mode, focus it, and press
-**Super+Alt+M**. Press the shortcut again to restore the original window. The Mesmer logo in the
+Mesmer is a GNOME Shell extension for Bazzite Desktop Mode and other GNOME 50
+and 51 desktops. It targets 3200 × 1800 by default. Open a game in Windowed
+mode, focus it, and press **Super+Alt+M**. Press the shortcut again to restore the original window. The Mesmer logo in the
 top-right panel appears while Mesmer is applied.
 
 If the target matches the monitor, Mesmer requests fullscreen. Otherwise it

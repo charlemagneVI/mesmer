@@ -2,6 +2,6 @@
   "uuid": "mesmer@mesmer.local",
   "name": "Mesmer",
   "description": "Resize the focused game window and restore it with Super+Alt+M.",
-  "shell-version": ["51"],
+  "shell-version": ["50", "51"],
   "settings-schema": "org.gnome.shell.extensions.mesmer"
 }
