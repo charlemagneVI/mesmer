@@ -8,6 +8,8 @@ Mesmer sets a game window to an exact size with one shortcut and restores the
 original window when you press it again. It does not inject code into the game
 or hook its renderer.
 
+Learn more on the [Mesmer page at norfare.com](https://www.norfare.com/portfolio/mesmer/).
+
 There are two separate implementations:
 
 | Platform | What it is | Shortcut | Guide |
